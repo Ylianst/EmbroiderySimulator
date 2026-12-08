@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_preferences.dart';
 import '../state/simulator_controller.dart';
+import '../state/embroidery_window.dart';
 import 'lcd_view.dart';
 import 'embroidery_module_view.dart';
 import 'machine_controls.dart';
@@ -56,6 +57,7 @@ class _SimulatorScreenState extends State<SimulatorScreen>
   bool _actionPending = false;
   bool _closing = false;
   final _machineControlsKey = GlobalKey();
+  late final EmbroideryWindow _embroideryWindow;
 
   SimulatorController get machine => widget.controller;
   AppLocalizations get l10n => AppLocalizations.of(context);
@@ -63,6 +65,10 @@ class _SimulatorScreenState extends State<SimulatorScreen>
   @override
   void initState() {
     super.initState();
+    _embroideryWindow = EmbroideryWindow(
+      handleMethod: _handleEmbroideryWindowMethod,
+      onError: _report,
+    )..addListener(_embroideryWindowChanged);
     _tabs = TabController(length: 3, vsync: this)..addListener(_tabChanged);
     WidgetsBinding.instance.addObserver(this);
     if (widget.manageWindow) {
@@ -73,6 +79,43 @@ class _SimulatorScreenState extends State<SimulatorScreen>
 
   void _tabChanged() {
     if (_tabs.indexIsChanging) machine.releaseInputs();
+  }
+
+  void _embroideryWindowChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _detachEmbroidery() => _perform(() async {
+    machine.releaseInputs();
+    await _embroideryWindow.open();
+    if (mounted && _embroideryWindow.detached) _tabs.animateTo(0);
+  });
+
+  Future<Object?> _handleEmbroideryWindowMethod(MethodCall call) async {
+    if (call.method != 'snapshot') {
+      if (!_enabled) throw StateError(l10n.restarting);
+      switch (call.method) {
+        case 'select':
+          await _openModule(existingPath: call.arguments as String);
+        case 'launch':
+          await _machineAction(machine.launchModule);
+        case 'stop':
+          await _machineAction(machine.stopModule);
+        case 'restart':
+          await _machineAction(machine.restartModule);
+        case 'clear':
+          machine.clearModuleTrail();
+        case 'hoop':
+          machine.setModuleHoop(call.arguments as int);
+        default:
+          throw UnsupportedError('Unknown module method: ${call.method}');
+      }
+    }
+    return embroideryWindowSnapshot(
+      machine,
+      widget.preferences,
+      enabled: _enabled,
+    );
   }
 
   @override
@@ -96,6 +139,7 @@ class _SimulatorScreenState extends State<SimulatorScreen>
     if (_closing) return;
     _closing = true;
     try {
+      await _embroideryWindow.close();
       await machine.shutdown();
       if (widget.manageWindow) await windowManager.destroy();
     } catch (error, stack) {
@@ -252,6 +296,8 @@ class _SimulatorScreenState extends State<SimulatorScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (widget.manageWindow) windowManager.removeListener(this);
+    _embroideryWindow.removeListener(_embroideryWindowChanged);
+    _embroideryWindow.dispose();
     _tabs.dispose();
     super.dispose();
   }
@@ -641,18 +687,31 @@ class _SimulatorScreenState extends State<SimulatorScreen>
                     controller: _tabs,
                     children: [
                       _general(),
-                      EmbroideryModuleView(
-                        controller: machine,
-                        enabled: _enabled,
-                        onSelect: () => _openModule(),
-                        previousImage: widget.preferences.lastModuleImage,
-                        onPrevious: () => _openModule(
-                          existingPath: widget.preferences.lastModuleImage,
+                      if (_embroideryWindow.detached)
+                        Center(
+                          child: OutlinedButton.icon(
+                            onPressed: _embroideryWindow.opening
+                                ? null
+                                : () => _perform(_embroideryWindow.close),
+                            icon: const Icon(Icons.close_fullscreen),
+                            label: Text(l10n.reattachEmbroidery),
+                          ),
+                        )
+                      else
+                        EmbroideryModuleView(
+                          controller: machine,
+                          enabled: _enabled && !_embroideryWindow.opening,
+                          onDetach: _detachEmbroidery,
+                          onSelect: () => _openModule(),
+                          previousImage: widget.preferences.lastModuleImage,
+                          onPrevious: () => _openModule(
+                            existingPath: widget.preferences.lastModuleImage,
+                          ),
+                          onLaunch: () => _machineAction(machine.launchModule),
+                          onStop: () => _machineAction(machine.stopModule),
+                          onRestart: () =>
+                              _machineAction(machine.restartModule),
                         ),
-                        onLaunch: () => _machineAction(machine.launchModule),
-                        onStop: () => _machineAction(machine.stopModule),
-                        onRestart: () => _machineAction(machine.restartModule),
-                      ),
                       _unavailable(
                         Icons.sd_card_outlined,
                         l10n.unavailableCard,

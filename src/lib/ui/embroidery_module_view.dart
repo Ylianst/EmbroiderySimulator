@@ -17,6 +17,7 @@ class EmbroideryModuleView extends StatelessWidget {
     required this.onRestart,
     this.previousImage,
     this.onPrevious,
+    this.onDetach,
   });
 
   final SimulatorController controller;
@@ -24,6 +25,7 @@ class EmbroideryModuleView extends StatelessWidget {
   final VoidCallback onSelect, onLaunch, onStop, onRestart;
   final String? previousImage;
   final VoidCallback? onPrevious;
+  final VoidCallback? onDetach;
 
   Future<void> _clearMovement(BuildContext context) async {
     final l10n = AppLocalizations.of(context);
@@ -117,6 +119,12 @@ class EmbroideryModuleView extends StatelessWidget {
     final controls = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (onDetach != null)
+          OutlinedButton.icon(
+            onPressed: enabled ? onDetach : null,
+            icon: const Icon(Icons.open_in_new),
+            label: Text(l10n.detachEmbroidery),
+          ),
         if (status != null) ...[Text(status), const SizedBox(height: 16)],
         Wrap(
           spacing: 12,

@@ -89,6 +89,11 @@ command-line argument.
    movement. **Stop module** and **Restart module** share a row with
    content-sized buttons. **Clear** clears the movement trace only after
    confirmation; it does not move the hoop.
+5. Select **Detach tab** to move the live Embroidery content into a separate
+   window and return the main window to **General**. Both windows control the
+   same emulator, so you can operate the sewing machine while watching the hoop.
+   Close the detached window or select **Return to tab** to dock it again,
+   without stopping the module. Exiting the main application closes both windows.
 
 The module is a second H8/3003 with separate memory, timers and mechanisms.
 Its SCI0 is connected directly to the machine's SCI0 inside the emulator

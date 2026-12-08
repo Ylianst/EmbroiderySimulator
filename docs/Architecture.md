@@ -80,6 +80,18 @@ the module session; its image selection remains separate from its powered state.
 The last module-image path is a separate application preference and never causes
 automatic launch.
 
+The Embroidery tab can move into a `desktop_multi_window` window with its own
+Flutter engine. `state/embroidery_window.dart` mirrors display frames, module
+state and appearance over window method channels, polling at 50 ms intervals
+without overlapping requests. Module actions are forwarded to the main
+window's existing controller; the secondary engine never boots another CPU or
+opens its own TCP listener. Closing the secondary window restores the tab
+without disconnecting the module. On Windows, secondary windows use a normal
+window close, not `windowManager.destroy()`, which quits the application's
+message loop. The runners register plugins in each secondary engine, and
+`window_manager` 0.5.2 supplies the per-engine Windows plugin state required for
+safe multi-window use.
+
 ## Virtual serial relay
 
 The opt-in raw TCP listener binds to IPv4 loopback only. The controller starts

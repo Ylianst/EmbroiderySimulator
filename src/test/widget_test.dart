@@ -19,6 +19,83 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets(
+    'embroidery content detaches and returns without stopping the module',
+    (tester) async {
+      const windows = MethodChannel('mixin.one/desktop_multi_window');
+      const channels = MethodChannel('mixin.one/desktop_multi_window/channels');
+      final windowCalls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(windows, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'getWindowDefinition':
+            return {'windowId': 'main', 'windowArgument': ''};
+          case 'createWindow':
+            windowCalls.add('create');
+            return 'embroidery';
+          case 'getAllWindows':
+            return [
+              {'windowId': 'main', 'windowArgument': ''},
+              {'windowId': 'embroidery', 'windowArgument': ''},
+            ];
+          default:
+            throw UnsupportedError(call.method);
+        }
+      });
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channels, (
+        call,
+      ) async {
+        if (call.method == 'invokeMethod') {
+          final arguments = call.arguments as Map;
+          windowCalls.add(arguments['method'] as String);
+        }
+        return null;
+      });
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windows,
+          null,
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channels,
+          null,
+        );
+      });
+      SharedPreferences.setMockInitialValues({});
+      final preferences = AppPreferences(await SharedPreferences.getInstance());
+      final controller = _UiController()..setStatus(MachineStatus.running);
+      await controller.launchModule();
+      await tester.pumpWidget(
+        SimulatorApp(controller: controller, preferences: preferences),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Embroidery'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('hoop-movement')), findsOneWidget);
+      await tester.tap(find.text('Detach tab'));
+      await tester.pumpAndSettle();
+      expect(windowCalls, ['create']);
+      expect(controller.moduleAttached, isTrue);
+      expect(controller.running, isTrue);
+      expect(find.byKey(const ValueKey('touchscreen')), findsOneWidget);
+      await tester.tap(find.widgetWithText(Tab, 'Embroidery'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('hoop-movement')), findsNothing);
+      await tester.tap(find.text('Return to tab'));
+      await tester.pumpAndSettle();
+      expect(windowCalls, ['create', 'close']);
+      expect(find.byKey(const ValueKey('hoop-movement')), findsOneWidget);
+      expect(controller.moduleAttached, isTrue);
+      expect(controller.running, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      controller.dispose();
+      preferences.dispose();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('module tab gates launch and controls the independent module', (
     tester,
   ) async {

@@ -133,6 +133,50 @@ class ModuleFrame {
       unknownWrites = module.hoop.x.unknownWrites + module.hoop.y.unknownWrites,
       stalls = module.hoop.x.stalls + module.hoop.y.stalls;
 
+  ModuleFrame.fromMap(Map<Object?, Object?> data)
+    : x = data['x'] as int,
+      y = data['y'] as int,
+      xSteps = data['xSteps'] as int,
+      ySteps = data['ySteps'] as int,
+      xHome = data['xHome'] as bool,
+      yHome = data['yHome'] as bool,
+      trail = [
+        for (final point in (data['trail'] as List).cast<List>())
+          (point[0] as int, point[1] as int),
+      ],
+      pc = data['pc'] as int,
+      cycles = data['cycles'] as int,
+      measuredHoop = data['measuredHoop'] as int,
+      status = data['status'] as int,
+      machineToModule = data['machineToModule'] as int,
+      moduleToMachine = data['moduleToMachine'] as int,
+      skew = data['skew'] as int,
+      worstSkew = data['worstSkew'] as int,
+      unknownWrites = data['unknownWrites'] as int,
+      stalls = data['stalls'] as int;
+
+  Map<String, Object> toMap() => {
+    'x': x,
+    'y': y,
+    'xSteps': xSteps,
+    'ySteps': ySteps,
+    'xHome': xHome,
+    'yHome': yHome,
+    'trail': [
+      for (final (x, y) in trail) [x, y],
+    ],
+    'pc': pc,
+    'cycles': cycles,
+    'measuredHoop': measuredHoop,
+    'status': status,
+    'machineToModule': machineToModule,
+    'moduleToMachine': moduleToMachine,
+    'skew': skew,
+    'worstSkew': worstSkew,
+    'unknownWrites': unknownWrites,
+    'stalls': stalls,
+  };
+
   final int x, y, xSteps, ySteps, pc, cycles, measuredHoop, status;
   final int machineToModule, moduleToMachine, skew, worstSkew;
   final int unknownWrites, stalls;
