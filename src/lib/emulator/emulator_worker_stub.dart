@@ -1,4 +1,5 @@
 import 'emulator_runner.dart';
+import 'embroidery_module.dart';
 import 'h8300h.dart';
 
 const workerSupported = false;
@@ -17,6 +18,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
     required void Function(EmulatorFrame) onFrame,
     void Function(EmulatorEvents)? onSerial,
     int? stepLimit,
+    EmbroideryModule? module,
   }) => Future.error(UnsupportedError('Worker execution requires dart:io'));
   @override
   void pause() {}

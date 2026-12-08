@@ -54,4 +54,20 @@ void main() {
     preferences.dispose();
     restored.dispose();
   });
+
+  test(
+    'module image selection is separate from sewing image history',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await SharedPreferences.getInstance();
+      final preferences = AppPreferences(storage);
+      addTearDown(preferences.dispose);
+      await preferences.rememberImage('machine.bin');
+      await preferences.rememberModuleImage('module.bin');
+      final restored = AppPreferences(storage);
+      addTearDown(restored.dispose);
+      expect(restored.lastModuleImage, 'module.bin');
+      expect(restored.recentImages, ['machine.bin']);
+    },
+  );
 }

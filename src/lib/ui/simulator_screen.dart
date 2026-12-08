@@ -11,6 +11,7 @@ import '../l10n/app_localizations.dart';
 import '../state/app_preferences.dart';
 import '../state/simulator_controller.dart';
 import 'lcd_view.dart';
+import 'embroidery_module_view.dart';
 import 'machine_controls.dart';
 import 'settings_dialog.dart';
 
@@ -148,6 +149,22 @@ class _SimulatorScreenState extends State<SimulatorScreen>
           if (powerOn) await machine.powerOn();
         }
       });
+
+  Future<void> _openModule({String? existingPath}) => _machineAction(() async {
+    machine.releaseInputs();
+    final path =
+        existingPath ??
+        (await openFile(
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'Module memory image', extensions: ['bin']),
+          ],
+        ))?.path;
+    if (path == null) return;
+    await machine.selectModuleImage(path);
+    if (machine.moduleImagePath != null && machine.moduleError == null) {
+      await widget.preferences.rememberModuleImage(machine.moduleImagePath!);
+    }
+  });
 
   void _toggleDiagnostics() {
     machine.releaseInputs();
@@ -543,6 +560,28 @@ class _SimulatorScreenState extends State<SimulatorScreen>
           ),
           Text('Cycles: ${machine.cpu?.cycles ?? 0}'),
           Text('Motor duty: ${(machine.motorDuty * 100).toStringAsFixed(1)}%'),
+          if (machine.moduleFrame case final module?) ...[
+            const Divider(height: 32),
+            Text('${l10n.module}: ${machine.moduleFirmwareVersion}'),
+            Text('PC: ${module.pc.toRadixString(16).padLeft(6, "0")}'),
+            Text('Cycles: ${module.cycles}'),
+            Text(
+              'SCI0: ${module.machineToModule} machine to module, '
+              '${module.moduleToMachine} module to machine',
+            ),
+            Text(
+              'Clock skew: ${module.skew} states, worst ${module.worstSkew}',
+            ),
+            Text(
+              'Hoop code measured: ${module.measuredHoop}; '
+              'status: 0x${module.status.toRadixString(16)}',
+            ),
+            Text(
+              'Steps: X ${module.xSteps}, Y ${module.ySteps}; '
+              'stalls: ${module.stalls}; unknown phase writes: '
+              '${module.unknownWrites}',
+            ),
+          ],
           if (machine.error case final error?) Text(error),
         ],
       ),
@@ -602,10 +641,17 @@ class _SimulatorScreenState extends State<SimulatorScreen>
                     controller: _tabs,
                     children: [
                       _general(),
-                      _unavailable(
-                        Icons.memory,
-                        l10n.unavailableModule,
-                        l10n.unavailableModuleBody,
+                      EmbroideryModuleView(
+                        controller: machine,
+                        enabled: _enabled,
+                        onSelect: () => _openModule(),
+                        previousImage: widget.preferences.lastModuleImage,
+                        onPrevious: () => _openModule(
+                          existingPath: widget.preferences.lastModuleImage,
+                        ),
+                        onLaunch: () => _machineAction(machine.launchModule),
+                        onStop: () => _machineAction(machine.stopModule),
+                        onRestart: () => _machineAction(machine.restartModule),
                       ),
                       _unavailable(
                         Icons.sd_card_outlined,

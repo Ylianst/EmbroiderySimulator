@@ -7,6 +7,8 @@ import 'package:embroidery_simulator/emulator/touch_map.dart';
 import 'package:embroidery_simulator/state/simulator_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'module_test.dart' show moduleImage;
+
 Future<void> waitFor(bool Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!condition()) {
@@ -83,6 +85,85 @@ void main() {
     );
     return (socket, closed.future);
   }
+
+  test(
+    'module launch, pause, restart and disconnect preserve the sewing session',
+    () async {
+      final moduleFile = File(
+        '${fixture.path}${Platform.pathSeparator}module.bin',
+      );
+      final bytes = moduleImage();
+      await moduleFile.writeAsBytes(bytes);
+      final compact = await image.readAsBytes();
+      compact.setRange(0x8100, 0x8109, 'NMMV03.01'.codeUnits);
+      await image.writeAsBytes(compact);
+      await controller.loadImage(image.path);
+      await controller.selectModuleImage(moduleFile.path);
+      expect(controller.moduleVersionMismatch, isFalse);
+      await controller.launchModule();
+      expect(controller.moduleAttached, isFalse);
+      expect(controller.moduleError, contains('Power on'));
+      expect(controller.status, MachineStatus.ready);
+      await controller.powerOn();
+      await waitFor(() => controller.cpu!.cycles > 1000000);
+      final before = controller.cpu!.cycles;
+      await controller.launchModule();
+      await waitFor(() => (controller.moduleFrame?.cycles ?? 0) > 1000);
+      expect(controller.error, isNull);
+      expect(controller.moduleError, isNull);
+      expect(controller.cpu!.cycles, greaterThanOrEqualTo(before));
+      expect(controller.moduleFrame!.cycles, lessThan(controller.cpu!.cycles));
+      expect(controller.moduleFrame!.worstSkew, lessThan(180));
+      controller.setModuleHoop(3);
+      await controller.pause();
+      final machineCycles = controller.cpu!.cycles;
+      final moduleCycles = controller.moduleFrame!.cycles;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(controller.cpu!.cycles, machineCycles);
+      expect(controller.moduleFrame!.cycles, moduleCycles);
+      await controller.restartModule();
+      expect(controller.running, isFalse);
+      expect(controller.moduleFrame!.cycles, 0);
+      expect(controller.hoopCode, 3);
+      expect(controller.cpu!.cycles, machineCycles);
+      await controller.resume();
+      await waitFor(() => controller.moduleFrame!.cycles > 1000);
+      await controller.stopModule();
+      expect(controller.running, isTrue);
+      expect(controller.moduleAttached, isFalse);
+      expect(controller.cpu!.externalFetchStates, 0);
+      await controller.launchModule();
+      await controller.reset();
+      expect(controller.running, isTrue);
+      expect(controller.moduleAttached, isFalse);
+      expect(controller.moduleImagePath, moduleFile.absolute.path);
+      await controller.launchModule();
+      await controller.powerOff();
+      expect(controller.moduleAttached, isFalse);
+      await controller.powerOn();
+      expect(controller.moduleAttached, isFalse);
+      expect(await moduleFile.readAsBytes(), bytes);
+    },
+  );
+
+  test('invalid module selection does not disturb machine or TCP', () async {
+    final port = await unusedPort();
+    await controller.configureTcp(enabled: true, port: port);
+    await controller.loadImage(image.path);
+    await controller.powerOn();
+    final client = await connect(port);
+    addTearDown(client.$1.destroy);
+    final bad = File('${fixture.path}${Platform.pathSeparator}bad-module.bin');
+    await bad.writeAsBytes([1, 2]);
+    await controller.selectModuleImage(bad.path);
+    expect(controller.moduleError, contains('2 bytes'));
+    expect(controller.running, isTrue);
+    expect(controller.error, isNull);
+    expect(controller.tcpListening, isTrue);
+    expect(controller.tcpClient, isNotNull);
+    await controller.powerOff();
+    await client.$2;
+  });
 
   test(
     'TCP follows power, pause, port changes, image replacement and shutdown',

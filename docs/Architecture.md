@@ -31,6 +31,55 @@ The input image is immutable. Serial EEPROM is enabled automatically when an
 application-data directory is supplied, with its settings stored separately per
 image. RAM and modified flash are not persisted across cold boots.
 
+## Embroidery module
+
+`emulator/embroidery_module.dart` validates full 16 MiB SRMV01.48/SRMV03.01
+images and creates a separate CPU with module boot/application flash. Captured
+RAM and PC-card windows are omitted. Boot storage is 32 KiB mirrored across
+128 KiB; the V1 application is 1 MiB mirrored across 2 MiB, while V3 uses
+2 MiB. Aliases are materialized for direct instruction fetches and updated
+when the flash model programs them. The sewing-machine data flash, keypad,
+EEPROM, digital-input latch and motor are not attached to this board.
+
+`emulator/hoop.dart` decodes X/Y phase writes on PADR/PBDR and drives active-low
+P8 home sensors. Y's direction is inverted relative to X. The selected hoop
+determines the Y sensor's three identification windows. Geometry and outline
+dimensions are inherited inferences, not physical measurements. Resetting the
+module forgets its phase indices without relocating the carriage.
+
+One worker owns both CPUs while running. The controller pauses through the
+existing acknowledgement path to attach, restart or detach a module, without
+resetting the sewing machine or replacing its TCP listener. Relative cycle
+origins are recorded at attachment; the newly reset module never catches up
+through the machine's earlier execution history. Origins and board state
+survive pause/resume and isolate transfer. Module-only restart establishes new
+origins while preserving the hoop position.
+
+The scheduler advances whichever CPU is behind. Native batches are capped at
+128 states plus the final instruction, as well as each CPU's existing device
+deadlines; MMIO and stepper writes still go through Dart. Both boards use one
+extra external instruction-fetch state while connected, matching the reference
+pair's timeout behavior. Detachment restores the machine's previous setting.
+Standalone native batching is unchanged. Serial timing retains the shared
+SCI model's existing approximation: receive may become visible up to one
+character early, because transmit callbacks fire at character start.
+
+SCI0 hooks forward bytes directly to the opposite receiver and retain machine
+transmit events for diagnostics. No serial bytes are routed through display
+frames to reach the other CPU. SCI1 continues to use the host relay, and its
+acknowledgement wait freezes the entire pair. Hooks are installed inside the
+worker and removed before returning both CPUs; native memory backing is also
+disposed before isolate transfer. A halt on either side stops the pair and
+identifies the failing processor.
+
+Module display frames contain detached position, sensor, movement and link
+statistics. Hoop-selection/clear-trace inputs use the acknowledged worker input
+path. Loading errors are reported separately without stopping a healthy sewing
+machine. Power-off, machine image replacement, cold restart and shutdown discard
+the module session; its image selection remains separate from its powered state.
+The last module-image path is a separate application preference and never causes
+automatic launch.
+
 ## Virtual serial relay
 
 The opt-in raw TCP listener binds to IPv4 loopback only. The controller starts
@@ -66,6 +115,13 @@ the emulator's licensing with its owner before redistributing this application.
 The Dart relay protocol and serial stack also originate from `sim_h83003`'s
 `emb_protocol.dart` and `emb_relay.dart`, adapted for managed desktop lifecycle
 and current Communicator protocol compatibility.
+
+The module stepper/sensor decode, phase tables and inferred hoop dimensions are
+adapted from the local `sim_embroiderymodule/lib/hoop.dart`. Its `images.dart`
+and paired entry point document the firmware pairing check and board setup;
+`sim_h83003/lib/cpu_pair.dart` supplies the direct-SCI, cycle-coordinated
+reference design. These are vendored/adapted locally, not runtime path
+dependencies. The same upstream licensing caveat applies.
 
 The machine photograph, application icon and visual design originate from
 EmbroideryCommunicator, originally at `D:\Code\EmbroideryCommunicator`. Its

@@ -8,7 +8,8 @@ class PlatformNativeCpu implements NativeCpu {
     throw UnsupportedError('Native CPU acceleration requires desktop Dart');
   }
   @override
-  int run(int maxSteps) => throw StateError('Native CPU unavailable');
+  int run(int maxSteps, {int? cycleBudget}) =>
+      throw StateError('Native CPU unavailable');
   @override
   int get executedSteps => 0;
   @override

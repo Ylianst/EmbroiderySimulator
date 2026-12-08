@@ -117,7 +117,7 @@ class PlatformNativeCpu implements NativeCpu, Finalizable {
   }
 
   @override
-  int run(int maxSteps) {
+  int run(int maxSteps, {int? cycleBudget}) {
     if (_disposed) throw StateError('Native execution session disposed');
     RangeError.checkValueInInterval(maxSteps, 1, 4096, 'maxSteps');
     if (maxSteps > 1 && _shortBlocks.contains(cpu.pc)) return 0;
@@ -148,7 +148,7 @@ class PlatformNativeCpu implements NativeCpu, Finalizable {
             cpu.adc.pendingVector() != null)) {
       return 0;
     }
-    var budget = 0x7FFFFFFF;
+    var budget = cycleBudget ?? 0x7FFFFFFF;
     for (final deadline in [
       for (final s in cpu.sci) s.nextEventCycle,
       cpu.adc.nextEventCycle,

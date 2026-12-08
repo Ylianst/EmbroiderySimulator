@@ -5,6 +5,8 @@ EmbroideryCommunicator. It runs the original Artista 180 firmware
 using the H8/3003 CPU and peripheral models from sim_h83003, without exposing a
 CPU debugger as the everyday interface.
 
+![Embroidery Simulator app showing the General tab](docs/images/Screen-GeneralTab.png)
+
 ## Run on Windows
 
 Install Flutter and Visual Studio's **Desktop development with C++** workload.
@@ -49,13 +51,18 @@ have not been validated on this Windows machine.
    **Restart machine** performs a cold boot.
 
 The General tab places the borderless LCD at the top left, capped at 2x its
-original resolution (640 x 480). Startup and resume controls appear on the LCD
-only while it is not running. The optional **View > Diagnostics** tab reports
+original resolution (640 x 480). While the emulator is stopped or paused, the
+display shows the sewing-machine photo with startup and resume controls
+overlaid at the bottom right, without status text or loading indicators.
+The optional **View > Diagnostics** tab reports
 emulator state and calibration information; the normal view omits file paths
 and status text. Recent-image menu entries show filenames while retaining their
-full paths for loading. Stitch width/length adjustments sit with the pedal and
-presser-foot controls. The front-panel buttons move to their right on wide
-windows and below the LCD when space is limited.
+full paths for loading. Stitch width/length adjustments are right-aligned with
+the pedal and presser-foot controls. The front-panel buttons move to their right
+on wide windows and below the LCD when space is limited.
+Right-click the LCD or the embroidery hoop graphic and select **Save image...**
+to export a PNG. LCD exports contain the original 320 x 240 firmware display,
+without the startup/pause overlay; hoop exports contain the graphic and trace.
 The dark application header keeps machine actions on the right,
 matching EmbroideryCommunicator. **Help > About...** shows the
 application icon, installed version/build, source attribution and licenses.
@@ -68,6 +75,45 @@ application data, not beside the firmware. EEPROM is enabled automatically;
 RAM and modified flash are not saved across cold boots. No firmware or memory
 image is bundled or downloaded. An image path may also be supplied as the first
 command-line argument.
+
+## Attach an embroidery module
+
+1. Power on the sewing machine and let its firmware boot.
+2. Open **Embroidery**, choose **Select module image**, and select a complete
+   **16 MiB module address-space dump** (SRMV01.48 or SRMV03.01).
+3. Choose the fitted hoop and select **Launch module**.
+4. Operate embroidery using the sewing machine's original LCD and front-panel
+   controls on **General**. The Embroidery tab puts the hoop graphic on the
+   left, with module controls, position and home sensors beside it.
+   The information icon beside **Fitted hoop** explains hoop detection and
+   movement. **Stop module** and **Restart module** share a row with
+   content-sized buttons. **Clear** clears the movement trace only after
+   confirmation; it does not move the hoop.
+
+The module is a second H8/3003 with separate memory, timers and mechanisms.
+Its SCI0 is connected directly to the machine's SCI0 inside the emulator
+worker; no extra process, TCP connection or serial-port setting is needed.
+The existing SCI1 TCP connection to EmbroideryCommunicator remains available.
+
+Use matching firmware versions. The local NMMV03.01 machine dump and SRMV03.01
+module dump form a matching pair. A mismatch is reported but not blocked:
+firmware may communicate successfully yet refuse to enter embroidery mode.
+V2.08 sewing firmware is not assumed compatible with a V3.01 module.
+
+**Pause/Resume** affects both processors. **Stop module** disconnects only the
+module; **Restart module** cold-boots it without resetting the sewing machine
+or moving the physical hoop back to zero. Machine power-off, image replacement,
+**Restart machine**, and application exit disconnect the module. Its selected
+image is retained, but launching it again is always explicit. The previous
+module-image path is remembered separately from sewing-machine recent images.
+
+Module dumps are cold-boot sources, not saved running sessions: captured RAM,
+peripheral state and PC-card address windows are not restored. Module flash
+changes are session-local and neither source image is overwritten. PC-card
+insertion/storage is not implemented. The hoop outline and sensor geometry
+are inferred; the movement trace includes homing and travel, not just stitches.
+Choose a new hoop before detection, or use the firmware's detection procedure
+or **Restart module** after changing it.
 
 ## Connect EmbroideryCommunicator over TCP
 
@@ -104,8 +150,9 @@ WebSocket/browser connections are not supported.
   guarantee of a particular sewing speed. On the tested V2.08 firmware,
   **Medium** produces continuous sewing; **Slow** can request positioning
   rather than continuous motion.
-- Embroidery and PC Card tabs are retained, but clearly marked unavailable:
-  embroidery-module and PC-card storage are not emulated in this first version.
+- The embroidery module emulates its own CPU, serial link, steppers and home
+  sensors. It does not model fabric, thread or physical stitch formation.
+- The PC Card tab remains unavailable; removable PC-card storage is not emulated.
 - The initial interface is English. UI strings use Flutter ARB localization
   and additional languages can be added in `src\lib\l10n`.
 - Physical serial access, automated firmware flashing, CPU debugging and automatic updates
@@ -137,6 +184,13 @@ Interoperability was also checked using EmbroideryCommunicator's actual
 `RelayEngine` and `MachineController`: TCP connection, 115200 baud negotiation,
 NMMV02.08 identification, RAM write/readback and sewing/module discovery.
 The absent embroidery module is correctly reported as unavailable.
+
+The optional paired-firmware test additionally takes `MODULE_TEST_IMAGE`.
+Use a matching NMMV03.01/SRMV03.01 pair:
+
+```powershell
+flutter test test\module_firmware_test.dart --dart-define="FIRMWARE_TEST_IMAGE=D:\path\to\machine.bin" --dart-define="MODULE_TEST_IMAGE=D:\path\to\module.bin"
+```
 
 After adding or editing ARB messages, run `flutter gen-l10n`.
 

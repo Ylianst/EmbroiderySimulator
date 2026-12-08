@@ -154,6 +154,7 @@ class StitchControls extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final enabled = controller.running && !controller.busy;
     return Wrap(
+      alignment: WrapAlignment.end,
       spacing: 24,
       runSpacing: 8,
       children: [

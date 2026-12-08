@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'bobbin_winder.dart';
+import 'embroidery_module.dart';
 import 'emulator_worker_stub.dart'
     if (dart.library.io) 'emulator_worker_io.dart'
     as platform;
@@ -27,6 +28,7 @@ abstract class EmulatorRunner {
     required void Function(EmulatorFrame) onFrame,
     void Function(EmulatorEvents)? onSerial,
     int? stepLimit,
+    EmbroideryModule? module,
   });
 
   void pause();
@@ -66,6 +68,7 @@ class EmulatorRunResult {
     this.cyclesPerSecond, {
     this.error,
     this.nativeSteps = 0,
+    this.module,
   });
 
   final H8Cpu cpu;
@@ -74,6 +77,7 @@ class EmulatorRunResult {
   final double cyclesPerSecond;
   final String? error;
   final int nativeSteps;
+  final EmbroideryModule? module;
 }
 
 /// Detached display data. At most one ordinary frame is awaiting acknowledgement.
@@ -97,6 +101,7 @@ class EmulatorFrame {
     this.counters,
     this.motor,
     this.needle,
+    this.module,
   });
 
   final List<int> state;
@@ -116,6 +121,7 @@ class EmulatorFrame {
   final (SparseCounters, SparseCounters)? counters;
   final ({int phase, int stitches, int demand, double duty})? motor;
   final ({int code, bool driven})? needle;
+  final ModuleFrame? module;
 
   void applyTo(H8Cpu mirror) {
     mirror.restoreState(state);
@@ -262,9 +268,22 @@ class AdvanceHandwheel extends EmulatorInput {
   const AdvanceHandwheel();
 }
 
+class SetModuleHoop extends EmulatorInput {
+  const SetModuleHoop(this.code);
+  final int code;
+}
+
+class ClearModuleTrail extends EmulatorInput {
+  const ClearModuleTrail();
+}
+
 /// Returns whether IRQ0 was masked. Also used for inputs crossing a stop
 /// acknowledgement, so a last key release or serial packet cannot be lost.
-bool applyEmulatorInput(H8Cpu cpu, EmulatorInput input) {
+bool applyEmulatorInput(
+  H8Cpu cpu,
+  EmulatorInput input, {
+  EmbroideryModule? module,
+}) {
   switch (input) {
     case SetAnalogInput(:final channel, :final value):
       cpu.adc.setInput8(channel, value);
@@ -314,6 +333,12 @@ bool applyEmulatorInput(H8Cpu cpu, EmulatorInput input) {
       motor.phase = (motor.phase + 1) % motor.phaseOrder.length;
       if (motor.phase == 0) motor.stitches++;
       motor.apply();
+    case SetModuleHoop(:final code):
+      if (module == null) throw StateError('No embroidery module is attached.');
+      module.hoop.code = code;
+    case ClearModuleTrail():
+      if (module == null) throw StateError('No embroidery module is attached.');
+      module.hoop.trail.clear();
   }
   return false;
 }

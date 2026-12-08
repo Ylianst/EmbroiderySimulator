@@ -1,16 +1,324 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:embroidery_simulator/app.dart';
+import 'package:embroidery_simulator/emulator/embroidery_module.dart';
+import 'package:embroidery_simulator/emulator/h8300h.dart';
+import 'package:embroidery_simulator/emulator/hoop.dart';
 import 'package:embroidery_simulator/l10n/app_localizations.dart';
 import 'package:embroidery_simulator/state/app_preferences.dart';
 import 'package:embroidery_simulator/state/simulator_controller.dart';
 import 'package:embroidery_simulator/ui/machine_controls.dart';
 import 'package:embroidery_simulator/ui/lcd_view.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('module tab gates launch and controls the independent module', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'lastModuleImage': r'D:\firmware\module.bin',
+    });
+    final controller = _UiController();
+    final preferences = AppPreferences(await SharedPreferences.getInstance());
+    await tester.pumpWidget(
+      SimulatorApp(controller: controller, preferences: preferences),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Embroidery'));
+    await tester.pumpAndSettle();
+    final movement = find.byKey(const ValueKey('hoop-movement'));
+    expect(movement, findsOneWidget);
+    final l10n = AppLocalizations.of(tester.element(movement));
+    expect(find.text(l10n.module), findsNothing);
+    expect(find.text(l10n.moduleDescription), findsNothing);
+    expect(find.text(l10n.hoopSensorHint), findsNothing);
+    expect(find.text(l10n.hoopMovementHint), findsNothing);
+    await tester.tap(find.byTooltip(l10n.hoopInformation));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l10n.hoopSensorHint), findsOneWidget);
+    expect(find.textContaining(l10n.hoopMovementHint), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l10n.hoopSensorHint), findsNothing);
+    expect(
+      tester.getTopLeft(movement),
+      tester.getTopLeft(find.byType(TabBarView)) + const Offset(12, 12),
+    );
+    expect(
+      tester.getRect(find.text('No embroidery module attached')).left,
+      greaterThan(tester.getRect(movement).right),
+    );
+    final controls = find
+        .ancestor(
+          of: find.text('No embroidery module attached'),
+          matching: find.byType(Column),
+        )
+        .first;
+    expect(tester.getSize(movement).width, 480);
+    expect(
+      tester.getRect(controls).right,
+      tester.getRect(find.byType(TabBarView)).right - 12,
+    );
+    final surround = tester.widget<DecoratedBox>(
+      find.ancestor(of: movement, matching: find.byType(DecoratedBox)).first,
+    );
+    expect((surround.decoration as BoxDecoration).boxShadow, const [
+      BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 2)),
+    ]);
+    final launch = find.widgetWithText(FilledButton, 'Launch module');
+    expect(tester.widget<FilledButton>(launch).onPressed, isNull);
+    expect(
+      find.text('Power on the sewing machine before launching the module.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Select previous module image'));
+    await tester.pumpAndSettle();
+    expect(controller.moduleImagePath, r'D:\firmware\module.bin');
+    expect(preferences.recentImages, isEmpty);
+    expect(tester.widget<FilledButton>(launch).onPressed, isNull);
+    controller.setStatus(MachineStatus.running);
+    await tester.pumpAndSettle();
+    await tester.tap(launch);
+    await tester.pumpAndSettle();
+    expect(controller.moduleAttached, isTrue);
+    expect(find.text('Module running'), findsNothing);
+    expect(find.textContaining('module.bin'), findsNothing);
+    expect(find.text('Clear movement'), findsNothing);
+    final clear = find.widgetWithText(OutlinedButton, 'Clear');
+    final restart = find.widgetWithText(OutlinedButton, 'Restart module');
+    final stop = find.widgetWithText(OutlinedButton, 'Stop module');
+    void expectCompactModuleActions() {
+      expect(tester.getCenter(stop).dy, tester.getCenter(restart).dy);
+      expect(tester.getRect(restart).left, tester.getRect(stop).right + 12);
+      expect(
+        tester.getSize(restart).width,
+        lessThanOrEqualTo(
+          tester.getSize(find.text('Restart module')).width + 48,
+        ),
+      );
+      expect(
+        tester.getSize(clear).width,
+        lessThanOrEqualTo(tester.getSize(find.text('Clear')).width + 48),
+      );
+    }
+
+    expectCompactModuleActions();
+    expect(movement, findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Select module image'),
+          )
+          .onPressed,
+      isNull,
+    );
+    controller.setStatus(MachineStatus.paused);
+    await tester.pumpAndSettle();
+    expect(find.text('Module paused with sewing machine'), findsOneWidget);
+    await tester.tap(find.text('Restart module'));
+    await tester.pumpAndSettle();
+    expect(controller.moduleRestarts, 1);
+    expect(controller.status, MachineStatus.paused);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(find.text('Clear movement?'), findsOneWidget);
+    expect(controller.moduleClears, 0);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.moduleClears, 0);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Clear'));
+    await tester.pumpAndSettle();
+    expect(controller.moduleClears, 1);
+    tester.view.physicalSize = const Size(800, 800);
+    await tester.pumpAndSettle();
+    expectCompactModuleActions();
+    expect(
+      tester.getRect(find.text('Module paused with sewing machine')).left,
+      greaterThan(tester.getRect(movement).right),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Stop module'));
+    await tester.pumpAndSettle();
+    expect(controller.moduleAttached, isFalse);
+    expect(controller.status, MachineStatus.paused);
+    expect(movement, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(700, 800);
+    await tester.pumpAndSettle();
+    expectCompactModuleActions();
+    expect(
+      tester.getRect(find.text('No embroidery module attached')).top,
+      greaterThan(tester.getRect(movement).bottom),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+    preferences.dispose();
+  });
+
+  testWidgets('right-click exports the LCD and hoop as PNG images', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final directory = Directory.systemTemp.createTempSync('simulator-png-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    String? savePath;
+    const channel = MethodChannel('plugins.flutter.io/file_selector');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      expect(call.method, 'getSavePath');
+      final arguments = call.arguments as Map;
+      expect(arguments['suggestedName'], endsWith('.png'));
+      expect((arguments['acceptedTypeGroups'] as List).single['extensions'], [
+        'png',
+      ]);
+      return savePath;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    SharedPreferences.setMockInitialValues({});
+    final controller = _ImageController()..setStatus(MachineStatus.running);
+    final preferences = AppPreferences(await SharedPreferences.getInstance());
+    await tester.pumpWidget(
+      SimulatorApp(controller: controller, preferences: preferences),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> save(Finder graphic) async {
+      await tester.tap(
+        graphic,
+        buttons: kSecondaryMouseButton,
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Save image...'), findsOneWidget);
+      await tester.tap(find.text('Save image...'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    Future<({int width, int height, Uint8List pixels})> readPng(
+      File file,
+    ) async {
+      expect(file.existsSync(), isTrue, reason: 'PNG was not saved');
+      final result = await tester.runAsync(() async {
+        final bytes = await file.readAsBytes();
+        expect(bytes.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+        final codec = await ui.instantiateImageCodec(bytes);
+        final frame = await codec.getNextFrame();
+        try {
+          final pixels = await frame.image.toByteData();
+          return (
+            width: frame.image.width,
+            height: frame.image.height,
+            pixels: pixels!.buffer.asUint8List(),
+          );
+        } finally {
+          frame.image.dispose();
+          codec.dispose();
+        }
+      });
+      return result!;
+    }
+
+    final screen = find.byKey(const ValueKey('touchscreen'));
+    final displayFile = File(
+      '${directory.path}${Platform.pathSeparator}display.png',
+    );
+    savePath = displayFile.path;
+    await save(screen);
+    final display = await readPng(displayFile);
+    expect((display.width, display.height), (320, 240));
+    expect(display.pixels.take(16), [
+      255,
+      255,
+      255,
+      255,
+      170,
+      170,
+      170,
+      255,
+      85,
+      85,
+      85,
+      255,
+      0,
+      0,
+      0,
+      255,
+    ]);
+    expect(controller.touches, 0);
+
+    controller.setStatus(MachineStatus.paused);
+    await tester.pumpAndSettle();
+    final pausedFile = File(
+      '${directory.path}${Platform.pathSeparator}paused.png',
+    );
+    savePath = pausedFile.path;
+    await save(screen);
+    final paused = await readPng(pausedFile);
+    expect(paused.pixels, display.pixels);
+
+    await tester.tap(find.widgetWithText(Tab, 'Embroidery'));
+    await tester.pumpAndSettle();
+    final movement = find.byKey(const ValueKey('hoop-movement'));
+    final hoopFile = File('${directory.path}${Platform.pathSeparator}hoop.png');
+    savePath = hoopFile.path;
+    await save(movement);
+    final hoop = await readPng(hoopFile);
+    expect((hoop.width, hoop.height), (480, 560));
+    expect(Uint32List.view(hoop.pixels.buffer).toSet().length, greaterThan(1));
+
+    savePath = null;
+    await save(movement);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not save image:'), findsNothing);
+    savePath =
+        '${directory.path}${Platform.pathSeparator}missing${Platform.pathSeparator}hoop.png';
+    await save(movement);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not save image:'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+    preferences.dispose();
+  });
+
   testWidgets('TCP settings validate and save without listening while off', (
     tester,
   ) async {
@@ -96,7 +404,7 @@ void main() {
     );
     expect(
       find.image(const AssetImage('assets/images/sewing_machine.png')),
-      findsNothing,
+      findsOneWidget,
     );
     expect(find.text('Open image and power on'), findsOneWidget);
     final screen = find.byKey(const ValueKey('touchscreen'));
@@ -238,6 +546,20 @@ void main() {
     final controls = find.byType(MachineControls);
     final panel = find.byType(FrontPanel);
     final knobs = find.byType(StitchControls);
+    void expectRightAlignedKnobs({bool stacked = true}) {
+      final width = tester.getRect(
+        find.widgetWithIcon(IconButton, Icons.add_circle_outline).last,
+      );
+      expect(width.right, tester.getRect(controls).right);
+      if (stacked) {
+        final length = tester.getRect(
+          find.widgetWithIcon(IconButton, Icons.add_circle_outline).first,
+        );
+        expect(length.right, width.right);
+      }
+    }
+
+    expectRightAlignedKnobs();
     expect(find.text('Machine controls'), findsNothing);
     expect(find.text('Presser foot raised'), findsNothing);
     expect(find.text('Presser foot lowered'), findsNothing);
@@ -259,6 +581,7 @@ void main() {
 
     tester.view.physicalSize = const Size(1100, 1000);
     await tester.pumpAndSettle();
+    expectRightAlignedKnobs();
     expect(
       tester.getTopLeft(panel).dy,
       greaterThan(tester.getBottomRight(screen).dy),
@@ -272,6 +595,7 @@ void main() {
 
     tester.view.physicalSize = const Size(700, 1000);
     await tester.pumpAndSettle();
+    expectRightAlignedKnobs(stacked: false);
     expect(
       tester.getTopLeft(controls).dy,
       greaterThan(tester.getBottomRight(panel).dy),
@@ -362,7 +686,7 @@ void main() {
   );
 
   testWidgets(
-    'LCD caps its size, powers on and resumes without running overlays',
+    'LCD shows the idle image and bottom-right actions only when not running',
     (tester) async {
       tester.view.physicalSize = const Size(1800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -393,19 +717,51 @@ void main() {
           );
       await showDisplay(1600);
       final screen = find.byKey(const ValueKey('touchscreen'));
-      expect(tester.getSize(screen), const Size(640, 480));
-      expect(
-        find.descendant(of: screen, matching: find.byType(DecoratedBox)),
-        findsNothing,
+      final idleImage = find.image(
+        const AssetImage('assets/images/sewing_machine.png'),
       );
+      void expectIdleOverlay(String label, Type buttonType) {
+        expect(idleImage, findsOneWidget);
+        expect(tester.widget<Image>(idleImage).fit, BoxFit.contain);
+        expect(tester.getRect(idleImage), tester.getRect(screen));
+        for (final text
+            in find
+                .descendant(of: screen, matching: find.byType(Text))
+                .evaluate()) {
+          expect(
+            find.ancestor(
+              of: find.byWidget(text.widget),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is ButtonStyleButton,
+              ),
+            ),
+            findsOneWidget,
+          );
+        }
+        final actions = find
+            .ancestor(
+              of: find.widgetWithText(buttonType, label),
+              matching: find.byType(Column),
+            )
+            .first;
+        expect(
+          tester.getBottomRight(actions),
+          tester.getBottomRight(screen) - const Offset(28, 28),
+        );
+      }
+
+      expect(tester.getSize(screen), const Size(640, 480));
+      expectIdleOverlay('Open image and power on', TextButton);
       await tester.tap(find.text('Open image and power on'));
       expect(opened, 1);
       controller.setStatus(MachineStatus.ready);
       await tester.pump();
-      expect(find.text('Power on to start the machine'), findsOneWidget);
+      expect(find.text('Power on to start the machine'), findsNothing);
+      expectIdleOverlay('Power on', FilledButton);
       await tester.tap(find.widgetWithText(FilledButton, 'Power on'));
       await tester.pump();
       expect(controller.powerOnCalls, 1);
+      expect(idleImage, findsNothing);
       expect(
         find.descendant(of: screen, matching: find.byType(Text)),
         findsNothing,
@@ -421,10 +777,12 @@ void main() {
       );
       controller.setStatus(MachineStatus.paused);
       await tester.pump();
-      expect(find.text('Paused'), findsOneWidget);
+      expect(find.text('Paused'), findsNothing);
+      expectIdleOverlay('Resume', FilledButton);
       await tester.tap(find.widgetWithText(FilledButton, 'Resume'));
       await tester.pump();
       expect(controller.resumeCalls, 1);
+      expect(idleImage, findsNothing);
       expect(
         find.descendant(of: screen, matching: find.byType(Text)),
         findsNothing,
@@ -434,11 +792,13 @@ void main() {
 
       controller.setStatus(MachineStatus.empty);
       await showDisplay(320, busy: true);
+      expectIdleOverlay('Open image and power on', TextButton);
       final open = tester.widget<TextButton>(
         find.widgetWithText(TextButton, 'Open image and power on'),
       );
       expect(open.onPressed, isNull);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
       expect(tester.takeException(), isNull);
@@ -565,6 +925,59 @@ class _UiController extends SimulatorController {
   String? loadedImagePath;
   int powerOnCalls = 0;
   int resumeCalls = 0;
+  String? _modulePath;
+  bool _moduleActive = false;
+  int moduleRestarts = 0;
+  int moduleClears = 0;
+
+  @override
+  String? get moduleImagePath => _modulePath;
+
+  @override
+  String? get moduleFirmwareVersion => _modulePath == null ? null : 'SRMV03.01';
+
+  @override
+  bool get moduleAttached => _moduleActive;
+
+  @override
+  ModuleFrame? get moduleFrame {
+    if (!_moduleActive) return null;
+    final machine = H8Cpu();
+    final cpu = H8Cpu();
+    final hoop = Hoop();
+    cpu.attachPortWatcher(hoop);
+    return ModuleFrame(EmbroideryModule(cpu, hoop), machine);
+  }
+
+  @override
+  Future<void> selectModuleImage(String path) async {
+    _modulePath = path;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> launchModule() async {
+    _moduleActive = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stopModule() async {
+    _moduleActive = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> restartModule() async {
+    moduleRestarts++;
+    notifyListeners();
+  }
+
+  @override
+  void clearModuleTrail() {
+    moduleClears++;
+    notifyListeners();
+  }
 
   @override
   MachineStatus get status => _uiStatus;
@@ -621,4 +1034,18 @@ class _TouchController extends SimulatorController {
 
   @override
   void releaseTouch() => releases++;
+}
+
+class _ImageController extends _UiController {
+  final _display = H8Cpu()..mem.poke(0x40000, 0x1B);
+  int touches = 0;
+
+  @override
+  H8Cpu get cpu => _display;
+
+  @override
+  int get screenBase => 0x40000;
+
+  @override
+  void touch(double normalizedX, double normalizedY) => touches++;
 }

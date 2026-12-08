@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../emulator/bobbin_winder.dart';
+import '../emulator/embroidery_module.dart';
 import '../emulator/emulator_runner.dart';
 import '../emulator/flash.dart';
 import '../emulator/foot_control.dart';
@@ -60,6 +61,11 @@ class SimulatorController extends ChangeNotifier {
   int _tcpPort = 8888;
   int _serialBaudRate = 19200;
   String? _tcpStartError;
+  ModuleFirmware? _moduleFirmware;
+  EmbroideryModule? _module;
+  ModuleFrame? _moduleFrame;
+  String? _moduleImagePath, _moduleError;
+  int _hoopCode = 5;
 
   H8Cpu? get cpu => _cpu;
   MachineStatus get status => _status;
@@ -88,6 +94,28 @@ class SimulatorController extends ChangeNotifier {
       : 'Firmware touch calibration: X ${_ranges!.xMin}–${_ranges!.xMax}, '
             'Y ${_ranges!.yMin}–${_ranges!.yMax}';
   double get cyclesPerSecond => _cyclesPerSecond;
+  bool get moduleAttached => _module != null;
+  String? get moduleImagePath => _moduleImagePath;
+  String? get moduleFirmwareVersion => _moduleFirmware?.version;
+  String? get moduleError => _moduleError;
+  ModuleFrame? get moduleFrame => _moduleFrame;
+  int get hoopCode => _hoopCode;
+  String? get machineLinkVersion {
+    final machine = _cpu;
+    if (machine == null) return null;
+    final banner = String.fromCharCodes([
+      for (var i = 0; i < 9; i++) machine.mem.peek(0x200100 + i),
+    ]);
+    return RegExp(r'^NMMV\d\d\.\d\d$').hasMatch(banner)
+        ? banner.substring(3, 8)
+        : null;
+  }
+
+  String? get moduleLinkVersion => _moduleFirmware?.linkVersion;
+  bool get moduleVersionMismatch =>
+      machineLinkVersion != null &&
+      moduleLinkVersion != null &&
+      machineLinkVersion != moduleLinkVersion;
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -104,6 +132,7 @@ class SimulatorController extends ChangeNotifier {
   Future<void> _enqueue(
     Future<void> Function() operation, {
     bool rethrowErrors = false,
+    bool moduleOperation = false,
   }) {
     if (_disposed || _closing) return Future<void>.value();
     _pending++;
@@ -114,7 +143,16 @@ class SimulatorController extends ChangeNotifier {
           try {
             await operation();
           } catch (error, stack) {
-            _fail(error, stack);
+            if (moduleOperation) {
+              _moduleError = '$error';
+              debugPrintStack(
+                label: 'Embroidery module: $error',
+                stackTrace: stack,
+              );
+              _notify();
+            } else {
+              _fail(error, stack);
+            }
             if (rethrowErrors) rethrow;
           }
         })
@@ -130,6 +168,7 @@ class SimulatorController extends ChangeNotifier {
     await _stopTcpServer();
     _powered = false;
     await _stopExecution();
+    _detachModule();
     _releaseInputs();
     _status = MachineStatus.loading;
     _error = null;
@@ -223,6 +262,7 @@ class SimulatorController extends ChangeNotifier {
     await _stopTcpServer();
     _powered = false;
     await _stopExecution();
+    _detachModule();
     _releaseInputs();
     await _persistEeprom();
     _powered = false;
@@ -251,6 +291,7 @@ class SimulatorController extends ChangeNotifier {
     final restart = running;
     await _stopTcpServer();
     await _stopExecution();
+    _detachModule();
     _releaseInputs();
     await _persistEeprom();
     await _coldBoot();
@@ -260,6 +301,112 @@ class SimulatorController extends ChangeNotifier {
     if (restart) _startExecution();
     await _startTcpServer();
   });
+
+  Future<void> selectModuleImage(String path) => _enqueue(() async {
+    if (moduleAttached) {
+      throw StateError('Stop the embroidery module before selecting an image.');
+    }
+    _moduleError = null;
+    final file = File(path);
+    final length = await file.length();
+    if (length != 0x1000000) {
+      throw FormatException(
+        'Unsupported module image size: $length bytes. '
+        'Expected exactly 16777216 (full address-space dump).',
+      );
+    }
+    final bytes = await file.readAsBytes();
+    if (_disposed) return;
+    if (bytes.length != length) {
+      throw const FormatException('Module image changed while being read.');
+    }
+    final firmware = ModuleFirmware(bytes);
+    _moduleFirmware = firmware;
+    _moduleImagePath = file.absolute.path;
+  }, moduleOperation: true);
+
+  Future<void> launchModule() =>
+      _enqueue(() => _launchModule(restart: false), moduleOperation: true);
+
+  Future<void> restartModule() =>
+      _enqueue(() => _launchModule(restart: true), moduleOperation: true);
+
+  Future<void> _launchModule({required bool restart}) async {
+    if (!_powered || (!running && _status != MachineStatus.paused)) {
+      throw StateError(
+        'Power on the sewing machine before launching the module.',
+      );
+    }
+    if (restart != moduleAttached) {
+      throw StateError(
+        restart
+            ? 'No embroidery module is attached.'
+            : 'Module already attached.',
+      );
+    }
+    final firmware = _moduleFirmware;
+    if (firmware == null) throw StateError('Select a module image first.');
+    _moduleError = null;
+    // Validate/build before pausing a healthy machine. A bad image must not
+    // tear down the sewing session or disconnect its TCP client.
+    final prepared = firmware.boot();
+    final wasRunning = running;
+    await _stopExecution();
+    if (_disposed || _status == MachineStatus.error) return;
+    final previous = _module;
+    if (previous != null) {
+      final hoop = previous.hoop;
+      previous.cpu.detachPortWatcher(hoop);
+      prepared.cpu.detachPortWatcher(prepared.hoop);
+      _detachModule();
+      prepared.cpu.attachPortWatcher(hoop);
+      hoop.reset();
+      _module = EmbroideryModule(prepared.cpu, hoop);
+    } else {
+      _module = prepared;
+      _module!.hoop.code = _hoopCode;
+    }
+    _module!.connect(_cpu!);
+    _moduleFrame = ModuleFrame(_module!, _cpu!);
+    _releaseInputs();
+    if (wasRunning) _startExecution();
+  }
+
+  Future<void> stopModule() => _enqueue(() async {
+    _moduleError = null;
+    final wasRunning = running;
+    await _stopExecution();
+    _detachModule();
+    if (wasRunning && _status != MachineStatus.error && !_disposed) {
+      _startExecution();
+    }
+  }, moduleOperation: true);
+
+  void _detachModule() {
+    final module = _module;
+    if (module != null && _cpu != null) module.disconnect(_cpu!);
+    _module = null;
+    _moduleFrame = null;
+  }
+
+  void setModuleHoop(int code) {
+    RangeError.checkValueInInterval(code, 0, 7, 'code');
+    _hoopCode = code;
+    if (_module != null) _moduleInput(SetModuleHoop(code));
+    _notify();
+  }
+
+  void clearModuleTrail() => _moduleInput(const ClearModuleTrail());
+
+  void _moduleInput(EmulatorInput input) {
+    if (_disposed || _module == null || _cpu == null) return;
+    applyEmulatorInput(_cpu!, input, module: _module);
+    _runner?.input(input);
+    if (!(_runner?.ownsMachine ?? false)) {
+      _moduleFrame = ModuleFrame(_module!, _cpu!);
+    }
+    _notify();
+  }
 
   Future<void> configureTcp({required bool enabled, required int port}) async {
     RangeError.checkValueInInterval(port, 1, 65535, 'port');
@@ -330,6 +477,7 @@ class SimulatorController extends ChangeNotifier {
         targetHz: targetHz,
         screenBase: _screenBase,
         onSerial: _publishSerial,
+        module: _module,
         onFrame: (frame) {
           if (_disposed) return;
           frame.applyTo(machine);
@@ -340,12 +488,15 @@ class SimulatorController extends ChangeNotifier {
           if (frame.events.eepromCommitted) _schedulePersistence();
           _publishSerial(frame.events);
           _cyclesPerSecond = frame.cyclesPerSecond;
+          _moduleFrame = frame.module;
           _frameRevision++;
           _notify();
         },
       );
       if (_disposed) return;
       _cpu = result.cpu;
+      _module = result.module;
+      _moduleFrame = _module == null ? null : ModuleFrame(_module!, result.cpu);
       _publishSerial(result.events);
       _cyclesPerSecond = result.cyclesPerSecond;
       _frameRevision++;
@@ -522,6 +673,7 @@ class SimulatorController extends ChangeNotifier {
       await _stopTcpServer();
       _powered = false;
       await _stopExecution();
+      _detachModule();
       _releaseInputs();
       await _persistEeprom();
       _runner?.dispose();

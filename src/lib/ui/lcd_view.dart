@@ -1,10 +1,12 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 
 import '../emulator/lcd.dart';
 import '../l10n/app_localizations.dart';
 import '../state/simulator_controller.dart';
+import 'image_save_menu.dart';
 
 class LcdView extends StatefulWidget {
   const LcdView({
@@ -126,54 +128,61 @@ class _LcdViewState extends State<LcdView> {
                 ),
               ],
             ),
-            child: AspectRatio(
-              aspectRatio: LcdFormat.width / LcdFormat.height,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final size = constraints.biggest;
-                  return Semantics(
-                    label: l10n.display,
-                    hint: l10n.screenHint,
-                    child: Listener(
-                      key: const ValueKey('touchscreen'),
-                      onPointerDown: (event) {
-                        if (!widget.controller.running || _pointer != null) {
-                          return;
-                        }
-                        _pointer = event.pointer;
-                        _touch(event.localPosition, size);
-                      },
-                      onPointerMove: (event) {
-                        if (event.pointer == _pointer) {
+            child: ImageSaveMenu(
+              filename: 'display.png',
+              enabled: widget.controller.powered && _image != null,
+              capture: () async => _image!.clone(),
+              child: AspectRatio(
+                aspectRatio: LcdFormat.width / LcdFormat.height,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final size = constraints.biggest;
+                    return Semantics(
+                      label: l10n.display,
+                      hint: l10n.screenHint,
+                      child: Listener(
+                        key: const ValueKey('touchscreen'),
+                        onPointerDown: (event) {
+                          if (!widget.controller.running ||
+                              _pointer != null ||
+                              (event.buttons & kPrimaryButton) == 0) {
+                            return;
+                          }
+                          _pointer = event.pointer;
                           _touch(event.localPosition, size);
-                        }
-                      },
-                      onPointerUp: (event) => _release(event.pointer),
-                      onPointerCancel: (event) => _release(event.pointer),
-                      child: MouseRegion(
-                        cursor: widget.controller.running
-                            ? SystemMouseCursors.click
-                            : SystemMouseCursors.basic,
-                        child: ColoredBox(
-                          color: const Color(0xFFD8DDCC),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              if (widget.controller.powered && _image != null)
-                                RawImage(
-                                  image: _image,
-                                  fit: BoxFit.fill,
-                                  filterQuality: FilterQuality.none,
-                                ),
-                              if (!widget.controller.running)
-                                _startupOverlay(l10n),
-                            ],
+                        },
+                        onPointerMove: (event) {
+                          if (event.pointer == _pointer) {
+                            _touch(event.localPosition, size);
+                          }
+                        },
+                        onPointerUp: (event) => _release(event.pointer),
+                        onPointerCancel: (event) => _release(event.pointer),
+                        child: MouseRegion(
+                          cursor: widget.controller.running
+                              ? SystemMouseCursors.click
+                              : SystemMouseCursors.basic,
+                          child: ColoredBox(
+                            color: const Color(0xFFD8DDCC),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                if (widget.controller.powered && _image != null)
+                                  RawImage(
+                                    image: _image,
+                                    fit: BoxFit.fill,
+                                    filterQuality: FilterQuality.none,
+                                  ),
+                                if (!widget.controller.running)
+                                  _startupOverlay(l10n),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -188,54 +197,59 @@ class _LcdViewState extends State<LcdView> {
     final paused =
         controller.powered && controller.status == MachineStatus.paused;
     return ColoredBox(
-      color: const Color(0xFFD8DDCC),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (busy) ...[
-                const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(height: 12),
-              ],
-              Text(
-                busy
-                    ? l10n.restarting
-                    : paused
-                    ? l10n.paused
-                    : controller.hasImage
-                    ? l10n.screenOff
-                    : l10n.screenSelectImage,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFF414838)),
-              ),
-              const SizedBox(height: 12),
-              if (paused)
-                FilledButton(
-                  onPressed: busy ? null : widget.onResume,
-                  child: Text(l10n.resume),
-                )
-              else ...[
-                if (controller.hasImage) ...[
-                  FilledButton(
-                    onPressed: busy ? null : widget.onPowerOn,
-                    child: Text(l10n.powerOn),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                TextButton(
-                  onPressed: busy ? null : widget.onOpenImage,
-                  child: Text(l10n.openAndPowerOn, textAlign: TextAlign.center),
-                ),
-              ],
-            ],
+      color: Colors.white,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.asset(
+            'assets/images/sewing_machine.png',
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
           ),
-        ),
+          Align(
+            alignment: Alignment.bottomRight,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: Material(
+                  color: Colors.white.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (paused)
+                          FilledButton(
+                            onPressed: busy ? null : widget.onResume,
+                            child: Text(l10n.resume),
+                          )
+                        else ...[
+                          if (controller.hasImage) ...[
+                            FilledButton(
+                              onPressed: busy ? null : widget.onPowerOn,
+                              child: Text(l10n.powerOn),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          TextButton(
+                            onPressed: busy ? null : widget.onOpenImage,
+                            child: Text(
+                              l10n.openAndPowerOn,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

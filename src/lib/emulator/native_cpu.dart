@@ -11,7 +11,7 @@ abstract class NativeCpu {
   static bool get supported => platform.nativeSupported;
 
   /// Returns zero when the next instruction must use the Dart interpreter.
-  int run(int maxSteps);
+  int run(int maxSteps, {int? cycleBudget});
   int get executedSteps;
   void dispose();
 }

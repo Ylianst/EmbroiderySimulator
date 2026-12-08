@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'emulator_runner.dart';
+import 'embroidery_module.dart';
 import 'h8300h.dart';
 import 'keypad.dart';
 import 'lcd.dart';
@@ -97,7 +98,13 @@ class PlatformEmulatorRunner implements EmulatorRunner {
           var irqIgnored = result.events.irqIgnored;
           try {
             for (final input in _pendingInputs.values) {
-              irqIgnored = applyEmulatorInput(result.cpu, input) || irqIgnored;
+              irqIgnored =
+                  applyEmulatorInput(
+                    result.cpu,
+                    input,
+                    module: result.module,
+                  ) ||
+                  irqIgnored;
             }
           } catch (error, stack) {
             _fail(error, stack);
@@ -122,6 +129,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
               result.cyclesPerSecond,
               error: result.error,
               nativeSteps: result.nativeSteps,
+              module: result.module,
             ),
           );
         }
@@ -150,6 +158,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
     required void Function(EmulatorFrame) onFrame,
     void Function(EmulatorEvents)? onSerial,
     int? stepLimit,
+    EmbroideryModule? module,
   }) {
     if (_disposed || _completion != null || _failure != null) {
       throw StateError('Emulator runner is disposed or already running');
@@ -164,7 +173,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
     _inputSequence = 0;
     _pendingInputs.clear();
     final id = ++_runId;
-    unawaited(_sendMachine(cpu, id, targetHz, screenBase, stepLimit));
+    unawaited(_sendMachine(cpu, id, targetHz, screenBase, stepLimit, module));
     return completion.future;
   }
 
@@ -174,6 +183,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
     int hz,
     int screen,
     int? limit,
+    EmbroideryModule? module,
   ) async {
     try {
       final port = await _start();
@@ -188,7 +198,7 @@ class PlatformEmulatorRunner implements EmulatorRunner {
         }
         cpu.eeprom?.onCommit = null;
         port.send(
-          _Start(id, cpu, hz, screen, limit, native, _onSerial != null),
+          _Start(id, cpu, hz, screen, limit, native, _onSerial != null, module),
         );
       } finally {
         for (var i = 0; i < cpu.sci.length; i++) {
@@ -240,12 +250,14 @@ class _Start {
     this.limit,
     this.native,
     this.serial,
+    this.module,
   );
   final int id, hz, screen;
   final H8Cpu cpu;
   final int? limit;
   final bool native;
   final bool serial;
+  final EmbroideryModule? module;
 }
 
 class _Serial {
@@ -299,11 +311,14 @@ class _Worker {
   final SendPort parent;
   H8Cpu? _cpu;
   NativeCpu? _native;
+  EmbroideryModule? _module;
+  NativeCpu? _moduleNative;
   int _id = 0, _hz = 0, _screen = 0, _startCycles = 0, _steps = 0;
   int _paceCycles = 0, _paceUs = 0;
   int? _limit;
   int _lastInput = 0;
   bool _first = true, _awaitingFrame = false, _eepromDirty = false;
+  bool _moduleFirst = true;
   bool _irqIgnored = false;
   bool _serialUpdates = false, _awaitingSerial = false;
   int _lastFrame = -32000, _lastHeavy = -300000;
@@ -322,16 +337,19 @@ class _Worker {
           :final limit,
           :final native,
           :final serial,
+          :final module,
         ):
           if (_cpu != null) throw StateError('Worker already owns a machine');
           _id = id;
           _cpu = cpu;
+          _module = module;
           _hz = hz;
           _screen = screen;
           _limit = limit;
           _steps = 0;
           _lastInput = 0;
           _first = true;
+          _moduleFirst = true;
           _awaitingFrame = false;
           _serialUpdates = serial;
           _awaitingSerial = false;
@@ -350,8 +368,22 @@ class _Worker {
           for (var i = 0; i < cpu.sci.length; i++) {
             cpu.sci[i].onTransmit = (byte) => _transmitted[i].add(byte);
           }
+          if (module != null) {
+            cpu.sci[0].onTransmit = (byte) {
+              _transmitted[0].add(byte);
+              module.machineToModule++;
+              module.cpu.sci[0].receive([byte]);
+            };
+            module.cpu.sci[0].onTransmit = (byte) {
+              module.moduleToMachine++;
+              cpu.sci[0].receive([byte]);
+            };
+          }
           cpu.eeprom?.onCommit = () => _eepromDirty = true;
-          if (native && NativeCpu.supported) _native = NativeCpu(cpu);
+          if (native && NativeCpu.supported) {
+            _native = NativeCpu(cpu);
+            if (module != null) _moduleNative = NativeCpu(module.cpu);
+          }
           _schedule();
         case _Pause(:final id):
           if (_cpu != null && id == _id) _stop(EmulatorStop.paused);
@@ -372,7 +404,9 @@ class _Worker {
               _paceCycles = _cpu!.cycles;
               _paceUs = _wall.elapsedMicroseconds;
             } else {
-              _irqIgnored = applyEmulatorInput(_cpu!, input) || _irqIgnored;
+              _irqIgnored =
+                  applyEmulatorInput(_cpu!, input, module: _module) ||
+                  _irqIgnored;
             }
           }
       }
@@ -405,13 +439,28 @@ class _Worker {
           return;
         }
         for (var i = 0; i < 64; i++) {
+          final module = _module;
+          final isModule = module != null && module.skew(cpu) <= 0;
+          final side = isModule ? module.cpu : cpu;
+          final first = isModule ? _moduleFirst : _first;
           final remaining = _limit == null
               ? 64 - i
               : (_limit! - _steps).clamp(1, 64 - i);
-          final nativeSteps = _native?.run(remaining) ?? 0;
+          final accelerator = isModule ? _moduleNative : _native;
+          final nativeSteps =
+              accelerator?.run(
+                remaining,
+                cycleBudget: module == null ? null : 128,
+              ) ??
+              0;
           if (nativeSteps > 0) {
-            _first = false;
-            _steps += nativeSteps;
+            if (isModule) {
+              _moduleFirst = false;
+            } else {
+              _first = false;
+              _steps += nativeSteps;
+            }
+            module?.recordSkew(cpu);
             i += nativeSteps - 1;
             if (_limit != null && _steps >= _limit!) {
               _stop(EmulatorStop.limit);
@@ -420,25 +469,34 @@ class _Worker {
             if (_publishSerial()) return;
             continue;
           }
-          if (!_first && cpu.instrBreaks.contains(cpu.pc)) {
+          if (!first && side.instrBreaks.contains(side.pc)) {
             _stop(EmulatorStop.instructionBreak);
             return;
           }
-          cpu.clearBreakHit();
-          if (_first && cpu.conditionHit && !cpu.halted) {
-            cpu.stepPastCondition();
+          side.clearBreakHit();
+          if (first && side.conditionHit && !side.halted) {
+            side.stepPastCondition();
           } else {
-            cpu.step();
+            side.step();
           }
-          _first = false;
-          _steps++;
-          if (cpu.halted && !cpu.sleeping) {
-            _stop(EmulatorStop.halted);
+          if (isModule) {
+            _moduleFirst = false;
+          } else {
+            _first = false;
+            _steps++;
+          }
+          module?.recordSkew(cpu);
+          if (side.halted && !side.sleeping) {
+            _stop(
+              EmulatorStop.halted,
+              '${isModule ? "Embroidery module" : "Sewing machine"}: '
+              '${side.haltReason}',
+            );
             return;
           }
-          if (cpu.breakHit || cpu.conditionHit) {
+          if (side.breakHit || side.conditionHit) {
             _stop(
-              cpu.breakHit ? EmulatorStop.dataBreak : EmulatorStop.condition,
+              side.breakHit ? EmulatorStop.dataBreak : EmulatorStop.condition,
             );
             return;
           }
@@ -529,6 +587,7 @@ class _Worker {
             final needle? => (code: needle.code, driven: needle.isDriven),
             null => null,
           },
+          module: _module == null ? null : ModuleFrame(_module!, cpu),
           events: _events(),
           cyclesPerSecond: _speed,
           heavy: heavy,
@@ -568,13 +627,21 @@ class _Worker {
     _timer?.cancel();
     final cpu = _cpu!;
     final speed = _speed;
-    final nativeSteps = _native?.executedSteps ?? 0;
+    final nativeSteps =
+        (_native?.executedSteps ?? 0) + (_moduleNative?.executedSteps ?? 0);
     _native?.dispose();
     _native = null;
+    _moduleNative?.dispose();
+    _moduleNative = null;
     _wall.stop();
     cpu.mem.dirtyPages = null;
     for (final channel in cpu.sci) {
       channel.onTransmit = null;
+    }
+    if (_module case final module?) {
+      for (final channel in module.cpu.sci) {
+        channel.onTransmit = null;
+      }
     }
     cpu.eeprom?.onCommit = null;
     parent.send(
@@ -587,10 +654,12 @@ class _Worker {
           speed,
           error: error,
           nativeSteps: nativeSteps,
+          module: _module,
         ),
         _lastInput,
       ),
     );
     _cpu = null;
+    _module = null;
   }
 }

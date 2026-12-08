@@ -15,6 +15,14 @@ class AppPreferences extends ChangeNotifier {
   }
 
   List<String> get recentImages => _storage.getStringList('recentImages') ?? [];
+  String? get lastModuleImage => _storage.getString('lastModuleImage');
+
+  Future<void> rememberModuleImage(String path) async {
+    if (!await _storage.setString('lastModuleImage', path)) {
+      throw StateError('Could not save the selected module image.');
+    }
+    notifyListeners();
+  }
 
   bool get tcpEnabled => _storage.getBool('tcpEnabled') ?? false;
   int get tcpPort => _storage.getInt('tcpPort') ?? 8888;
