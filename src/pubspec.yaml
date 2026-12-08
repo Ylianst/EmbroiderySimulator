@@ -1,0 +1,36 @@
+name: embroidery_simulator
+description: A friendly, firmware-driven Bernina Artista 180 sewing machine emulator.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+  file_selector: ^1.1.0
+  shared_preferences: ^2.5.5
+  path_provider: ^2.1.4
+  package_info_plus: ^10.2.1
+  url_launcher: ^6.3.2
+  window_manager: ^0.4.3
+  screen_retriever: ^0.2.2
+  hooks: ^2.2.0
+  code_assets: ^2.2.0
+  native_toolchain_c: ^0.19.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  generate: true
+  uses-material-design: true
+  assets:
+    - assets/images/sewing_machine.png
+    - assets/images/app_icon.png
